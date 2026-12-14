@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f7f6f1">
-  <meta name="description" content="DCS440 最优化理论复习站。逐章讲义、跨学科案例、往年题、作业详解、模拟卷与交互实验。">
+  <meta name="description" content="DCS440 最优化理论复习站。逐章讲义、考前速查、即时自测、往年题、跨学科案例与交互实验。">
   <title>最优化理论 · DCS440 复习实验室</title>
   <link rel="icon" href="assets/icon.png" type="image/png">
   <link rel="stylesheet" href="assets/vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="assets/styles.css">
+  <link rel="stylesheet" href="assets/styles.css?v=2">
   <script defer src="assets/vendor/katex/katex.min.js"></script>
   <script defer src="assets/catalog.js"></script>
   <script defer src="assets/content/convex.js"></script>
@@ -18,11 +18,13 @@
   <script defer src="assets/content/stochastic.js"></script>
   <script defer src="assets/content/extension.js"></script>
   <script defer src="assets/content/lesson-notes.js"></script>
-  <script defer src="assets/content/cases.js"></script>
+  <script defer src="assets/content/cases.js?v=2"></script>
   <script defer src="assets/content/exams.js"></script>
+  <script defer src="assets/content/review.js"></script>
   <script defer src="assets/sparse-recovery.js"></script>
-  <script defer src="assets/labs.js"></script>
-  <script defer src="assets/app.js"></script>
+  <script defer src="assets/labs.js?v=2"></script>
+  <script defer src="assets/search.js"></script>
+  <script defer src="assets/app.js?v=2"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到正文</a>
@@ -34,14 +36,30 @@
       </a>
       <nav class="top-nav" aria-label="站点导航">
         <a href="#/" data-nav="home">课程</a>
+        <a href="#/review" data-nav="review">速查</a>
         <a href="#/cases" data-nav="cases">跨学科</a>
         <a href="#/practice" data-nav="practice">题库</a>
         <a href="#/exams" data-nav="exams">试卷</a>
         <a href="#/labs" data-nav="labs">交互实验</a>
       </nav>
-      <a class="top-progress" href="#/practice?state=review" aria-label="查看练习进度与错题"><span aria-hidden="true">◔</span><span id="top-progress">学习进度</span></a>
+      <div class="top-actions">
+        <button class="site-search-button" id="open-search" type="button" aria-haspopup="dialog" aria-label="全站搜索" aria-keyshortcuts="Control+K Meta+K /" title="全站搜索">
+          <span class="search-icon" aria-hidden="true"></span><span>搜索</span>
+        </button>
+        <a class="top-progress" href="#/practice?state=review" aria-label="查看练习进度与错题"><span aria-hidden="true">◔</span><span id="top-progress">学习进度</span></a>
+      </div>
     </div>
   </header>
+  <dialog id="site-search" class="site-search" aria-labelledby="site-search-title">
+    <div class="search-top">
+      <label id="site-search-title" for="site-search-input">全站搜索</label>
+      <button class="link-button" type="button" data-search-close>关闭 <kbd>Esc</kbd></button>
+    </div>
+    <input id="site-search-input" type="search" placeholder="搜索讲义、题目、案例、实验" autocomplete="off" autofocus>
+    <div class="search-kinds" role="group" aria-label="结果类型"></div>
+    <p class="search-summary" role="status"></p>
+    <div class="site-search-results"></div>
+  </dialog>
   <main id="main" tabindex="-1">
     <noscript><p class="notice">请启用 JavaScript 以打开讲义、渲染公式和运行图形实验。</p></noscript>
   </main>

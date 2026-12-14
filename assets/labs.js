@@ -284,30 +284,72 @@
       const gg = x * x + (kappa * y) ** 2;
       const alpha = values.method === "exact"
         ? gg / (x * x + kappa ** 3 * y * y || 1)
-        : 2 * values.ratio / kappa;
+        : values.alpha ?? 2 * values.ratio / kappa;
       points.push([x * (1 - alpha), y * (1 - alpha * kappa)]);
     }
     return points;
   }
 
-  function descent(view, values, small, dark = false) {
-    const axes = graph(view, [-4, 4, -2.7, 2.7], { small, dark, square: true });
-    const kappa = values.kappa;
+  function plotDescent(view, path, kappa, { small, dark = false, color, yLimit = 2.7 }) {
+    const axes = graph(view, [-4, 4, -yLimit, yLimit], { small, dark, square: true });
     const contours = [0.5, 1.5, 3.5, 6.5, 10, 15, 22, 30];
     for (const height of contours) {
       axes.line(ellipse(Math.sqrt(2 * height), Math.sqrt(2 * height / kappa)), dark ? "#577c64" : "#8db7a2", 1.2);
     }
-    const path = descentPath(values, values.frame);
-    const color = dark ? "#dcf894" : coral;
     axes.line(path, color, dark ? 2.8 : 2.2);
     for (const point of path) axes.dot(point, color, 3.4);
     const point = path.at(-1);
     axes.dot([0, 0], dark ? "#fff" : teal, 5);
-    if (Math.abs(point[0]) < 3.95 && Math.abs(point[1]) < 2.65) axes.dot(point, color, 5.4);
+    if (Math.abs(point[0]) < 3.95 && Math.abs(point[1]) < yLimit - 0.05) axes.dot(point, color, 5.4);
     axes.label([0, 0], "x*", dark ? "#d9e6d7" : teal);
     axes.end("x₁", "x₂");
+  }
+
+  function descent(view, values, small, dark = false) {
+    const { kappa, frame } = values;
+    const path = descentPath(values, frame);
+    plotDescent(view, path, kappa, { small, dark, color: dark ? "#dcf894" : coral });
+    const point = path.at(-1);
     return [["迭代", String(values.frame)], ["位置 x", `(${fmt(point[0], 3)}, ${fmt(point[1], 3)})`],
       ["目标值 f(x)", fmt((point[0] ** 2 + kappa * point[1] ** 2) / 2, 4)]];
+  }
+
+  function springComparison(view, values, small) {
+    const { ctx, width, height } = view;
+    const { alphaA, alphaB, y, frame } = values;
+    const kappa = 16;
+    const yLimit = 3.7;
+    const stacked = !small && width < 540;
+    const gap = small ? 2 : 10;
+    const heading = small ? 0 : 34;
+    const panelWidth = stacked ? width : (width - gap) / 2;
+    const panelHeight = stacked ? (height - gap) / 2 : height;
+    const factors = [];
+    const positions = [];
+    for (const [index, [name, alpha, color]] of [["A", alphaA, teal], ["B", alphaB, coral]].entries()) {
+      const path = descentPath({ kappa, alpha }, frame, [-3.05, y]);
+      const point = path.at(-1);
+      const factor = 1 - alpha * kappa;
+      ctx.save();
+      ctx.translate(stacked ? 0 : index * (panelWidth + gap), stacked ? index * (panelHeight + gap) : 0);
+      ctx.beginPath();
+      ctx.rect(0, 0, panelWidth, panelHeight);
+      ctx.clip();
+      ctx.fillStyle = index === 0 ? "#eff6ef" : "#fbf4ea";
+      ctx.fillRect(0, 0, panelWidth, panelHeight);
+      if (!small) {
+        ctx.fillStyle = color;
+        ctx.font = '600 14px "Microsoft YaHei", sans-serif';
+        ctx.textAlign = "center";
+        ctx.fillText(`${name}   α = ${fmt(alpha, 3)}`, panelWidth / 2, 23);
+      }
+      ctx.translate(0, heading);
+      plotDescent({ ctx, width: panelWidth, height: panelHeight - heading }, path, kappa, { small, color, yLimit });
+      ctx.restore();
+      factors.push([`${name} · 纵向倍率 1−16α`, fmt(factor, 3)]);
+      positions.push([`${name} · 纵坐标 yₖ`, fmt(point[1], 4) + (Math.abs(point[1]) > yLimit ? "（超出图框）" : "")]);
+    }
+    return [...factors, ...positions];
   }
 
   function armijo(view, values, small) {
@@ -681,6 +723,15 @@
       controls: [select("method", "更新方法", [["fixed", "固定步长 GD"], ["exact", "精确线搜索 GD"], ["newton", "全步牛顿"]], "fixed"),
         range("kappa", "条件数 κ", 1, 24, 1, 8, 0), range("ratio", "GD 步长比例 α/(2/L)", 0.12, 1.22, 0.01, 0.86)],
     },
+    "spring-comparison": {
+      title: "两种步长的弹簧轨迹",
+      description: "比较同一起点、同一坐标尺度下的两条梯度下降轨迹。调到 0.125 观察收敛边界。",
+      chapter: "unconstrained", draw: springComparison, frames: 16, initial: 3, stageClass: "comparison-stage",
+      legend: [[teal, "轨迹 A"], [coral, "轨迹 B"]],
+      controls: [range("alphaA", "步长 A", 0.025, 0.18, 0.005, 0.1, 3),
+        range("alphaB", "步长 B", 0.025, 0.18, 0.005, 0.14, 3),
+        range("y", "纵向初值 y₀", -2, 2, 0.1, 1.7, 1)],
+    },
     armijo: {
       title: "Armijo 回溯怎样接受一步",
       description: "沿方向考察一维目标。试探点低于充分下降界时即可接受。",
@@ -803,7 +854,7 @@
     host.innerHTML = `<figure class="interactive">
       ${standalone ? "" : `<figcaption><strong>${lab.title}</strong><span>${lab.description}</span></figcaption>`}
       ${lab.controls.length ? `<div class="lab-controls">${lab.controls.map(controlMarkup).join("")}</div>` : ""}
-      <div class="lab-stage"><canvas role="img" aria-label="${lab.title}。下方显示当前读数。"></canvas></div>
+      <div class="lab-stage${lab.stageClass ? " " + lab.stageClass : ""}"><canvas role="img" aria-label="${lab.title}。下方显示当前读数。"></canvas></div>
       ${lab.legend ? `<div class="legend">${lab.legend.map(([color, label]) => `<span><i style="--legend:${color}"></i>${label}</span>`).join("")}</div>` : ""}
       ${lab.frames ? `<div class="timeline">
         <button type="button" class="button primary" data-lab-action="play">播放</button>

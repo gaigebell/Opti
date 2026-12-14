@@ -1,7 +1,7 @@
 "use strict";
 
 (() => {
-  const { chapters, sources, exams, lessonNotes, cases } = Opti;
+  const { chapters, sources, exams, lessonNotes, cases, reviewTopics, reviewChecks, rubrics } = Opti;
   const main = document.querySelector("#main");
   const STORAGE = "opti-dcs440-v1";
   const chapterById = new Map(chapters.map(chapter => [chapter.id, chapter]));
@@ -17,6 +17,11 @@
       }
     }
   }
+  for (const { item, chapter } of reviewChecks) {
+    questions.set(item.id, { ...item, chapter: chapterById.get(chapter) });
+  }
+  const checkByQuestion = new Map(reviewChecks.map(check => [check.item.id, check]));
+  const checkByLesson = new Map(reviewChecks.map(check => [`${check.chapter}/${check.lesson}`, check]));
   const allQuestions = [...questions.values()];
   const examById = new Map(exams.map(exam => [exam.id, exam]));
   const courseChapters = chapters.filter(chapter => chapter.id !== "neuro");
@@ -29,6 +34,7 @@
   let pageKey;
   let filterLimit = 12;
   let destroyLabs = () => {};
+  let stopReadingIndex = () => {};
 
   function readState() {
     try {
@@ -36,11 +42,13 @@
       return {
         lessons: saved.lessons || {},
         questions: saved.questions || {},
+        attempts: saved.attempts || {},
+        rubric: saved.rubric || {},
         last: chapterById.has(saved.last) ? saved.last : "",
         mock: timers.includes(saved.mock?.phase) ? { ...emptyMock, ...saved.mock } : { ...emptyMock },
       };
     } catch {
-      return { lessons: {}, questions: {}, last: "", mock: { ...emptyMock } };
+      return { lessons: {}, questions: {}, attempts: {}, rubric: {}, last: "", mock: { ...emptyMock } };
     }
   }
 
@@ -104,10 +112,76 @@
 
   const chapterUrl = (chapter, section = "") => `#/chapter/${chapter.id}${section ? "/" + section : ""}`;
   const lessonKey = (chapter, id) => `${chapter.id}/${id}`;
+  const questionUrl = id => `#/question/${id}`;
   const figure = (id, extra = "") => id ? `<div class="lab-host ${extra}" data-lab="${escape(id)}"></div>` : "";
   const arrow = '<span class="arrow" aria-hidden="true">↗</span>';
   const trail = (title, previous = "课程", href = "#/") =>
     `<nav class="trail" aria-label="当前位置"><a href="${href}">${previous}</a><span aria-hidden="true">›</span><span>${escape(title)}</span></nav>`;
+
+  function studyLinks(links) {
+    return links.length ? `<div class="study-links">${links.map(([href, label]) =>
+      `<a href="${href}">${escape(label)} ${arrow}</a>`).join("")}</div>` : "";
+  }
+
+  function topicLinks(topic) {
+    return [
+      ...(topic.caseId ? [[`#/cases/${topic.caseId}`, "看案例"]] : []),
+      ...(topic.lab ? [[`#/labs/${topic.lab}`, "动手实验"]] : []),
+    ];
+  }
+
+  function topicsForQuestion(id) {
+    const check = checkByQuestion.get(id);
+    return reviewTopics.filter(topic => topic.problems.includes(id) ||
+      (check && topic.chapter === check.chapter && topic.lesson === check.lesson));
+  }
+
+  function lessonLink(chapter, id) {
+    return [chapterUrl(chapter, id), chapter.lessons.find(lesson => lesson.id === id).title];
+  }
+
+  function searchRecords() {
+    const relatedTerms = topics => topics.map(topic => `${topic.title} ${topic.aliases}`).join(" ");
+    const lessons = chapters.flatMap(chapter => [
+      { kind: "lesson", href: chapterUrl(chapter), title: chapter.title,
+        meta: "章节", keywords: chapter.short, preview: chapter.description },
+      ...chapter.lessons.map(lesson => {
+        const topic = reviewTopics.find(entry => entry.chapter === chapter.id && entry.lesson === lesson.id);
+        const note = lessonNotes[chapter.id]?.[lesson.id];
+        return { kind: "lesson", href: chapterUrl(chapter, lesson.id), title: lesson.title,
+          meta: chapter.short, keywords: topic ? relatedTerms([topic]) : "",
+          preview: note?.context || lesson.body, text: lesson.body };
+      }),
+    ]);
+    return [
+      ...lessons,
+      ...allQuestions.map(item => ({ kind: "question", href: questionUrl(item.id), title: item.title,
+        meta: [item.chapter?.short, item.type, ...new Set(item.refs.map(ref => sources[ref.split(":")[0]]?.kind).filter(Boolean))]
+          .filter(Boolean).join(" · "),
+        keywords: relatedTerms(topicsForQuestion(item.id)), preview: item.prompt })),
+      ...cases.map(study => ({ kind: "case", href: `#/cases/${study.id}`, title: study.title,
+        meta: study.fields.join(" · "), keywords: relatedTerms(reviewTopics.filter(topic => topic.caseId === study.id)),
+        preview: study.summary, text: study.story })),
+      ...Object.entries(OptiLabs.catalog).filter(([, lab]) => !lab.exercise).map(([id, lab]) =>
+        ({ kind: "lab", href: `#/labs/${id}`, title: lab.title, meta: chapterById.get(lab.chapter)?.short || "交互实验",
+          keywords: relatedTerms(reviewTopics.filter(topic => topic.lab === id)), preview: lab.description })),
+    ];
+  }
+
+  function searchPreview(value) {
+    const pieces = value.replace(/\$\$[\s\S]*?\$\$/g, "〔公式〕").replace(/\*\*/g, "").replace(/\s+/g, " ")
+      .trim().split(/(\$[^$]+\$)/g);
+    let remaining = 104;
+    let excerpt = "";
+    for (const piece of pieces) {
+      const formula = piece.startsWith("$") && piece.endsWith("$");
+      const length = formula ? Math.min(piece.length, 45) : piece.length;
+      if (length > remaining) return inline((excerpt + (formula ? "" : piece.slice(0, remaining))).trimEnd() + "…");
+      excerpt += formula && piece.length > 125 ? "〔公式〕" : piece;
+      remaining -= length;
+    }
+    return inline(excerpt);
+  }
 
   function updateProgress() {
     const done = allQuestions.filter(item => state.questions[item.id] === "done").length;
@@ -133,7 +207,7 @@
             <p>从弹簧、传感器和机械臂的例子理解公式，再用往年题、模拟卷和交互实验检验直觉。</p>
             <div class="hero-actions">
               <a class="button accent" href="${chapterUrl(nextChapter)}">${state.last ? "继续复习" : "开始复习"} ${arrow}</a>
-              <a class="button ghost-light" href="#/cases">沿着案例学</a>
+              <a class="button ghost-light" href="#/review">考前速查</a>
             </div>
           </div>
           <a class="hero-plot" href="#/labs/descent" aria-label="打开梯度下降与牛顿法实验">
@@ -163,6 +237,7 @@
             </section>
             <section class="dashboard-card quick">
               <h2>考前练习</h2>
+              <a href="#/practice?kind=${encodeURIComponent("随堂自测")}"><span><strong>随堂自测</strong><small>${reviewChecks.length} 题 · 即时反馈</small></span>${arrow}</a>
               <a href="#/practice"><span><strong>刷题库</strong><small>${allQuestions.length} 题 · 来源和题型筛选</small></span>${arrow}</a>
               <a href="#/exams"><span><strong>往年试卷</strong><small>2019 秋 · 22 级期末回忆</small></span>${arrow}</a>
               <a href="#/exam/mock"><span><strong>五章综合模拟卷</strong><small>120 分钟 · 100 分 · 自评</small></span>${arrow}</a>
@@ -178,6 +253,7 @@
     const previous = chapters[index - 1];
     const next = chapters[index + 1];
     const study = cases.find(item => item.chapter === chapter.id);
+    const firstCheck = reviewChecks.find(check => check.chapter === chapter.id);
     return `
       <div class="page">
         ${trail(chapter.short)}
@@ -199,12 +275,15 @@
               <h1>${chapter.title}</h1>
               <p>${chapter.description}</p>
               <div class="actions"><a class="button primary" href="${chapterUrl(chapter, "exercises")}">章末练习 · ${chapter.questions.length} 题</a>
+                ${firstCheck ? `<a class="button secondary" href="#/review?chapter=${chapter.id}">本章考点 ${arrow}</a>` : ""}
                 <a class="button secondary" href="#/labs/${chapter.lab}">打开交互实验 ${arrow}</a></div>
             </header>
             ${chapter.lessons.map((item, i) => {
               const key = lessonKey(chapter, item.id);
               const completed = Boolean(state.lessons[key]);
               const note = lessonNotes[chapter.id]?.[item.id];
+              const topic = reviewTopics.find(entry => entry.chapter === chapter.id && entry.lesson === item.id);
+              const check = checkByLesson.get(key);
               return `<section class="lesson-section" id="sec-${item.id}">
                 <div class="lesson-heading"><span class="lesson-number">${chapter.id === "neuro" ? i + 1 : `${index + 1}.${i + 1}`}</span><h2>${item.title}</h2></div>
                 ${note ? `<div class="lesson-context prose">${rich(note.context)}</div>` : ""}
@@ -212,6 +291,9 @@
                 ${note ? `<div class="worked-example"><h3>${escape(note.title)}</h3><div class="prose">${rich(note.example)}</div></div>` : ""}
                 ${item.derivation ? `<details class="callout"><summary>展开详细推导</summary><div class="prose">${rich(item.derivation)}</div></details>` : ""}
                 ${figure(item.figure)}
+                ${check ? `<details class="callout lesson-check"><summary>随堂自测 · ${escape(check.item.title)}</summary>
+                  ${exercise(check.item, { embedded: true })}</details>` : ""}
+                ${topic ? studyLinks([[questionUrl(topic.problems[0]), "做一道代表题"], ...topicLinks(topic)]) : ""}
                 <div class="lesson-foot"><span class="refs">${citations(item.refs)}</span>
                   <button class="mark-read" type="button" data-read="${key}" aria-pressed="${completed}">${completed ? "✓ 已读" : "标记已读"}</button></div>
               </section>`;
@@ -243,25 +325,68 @@
       </div>`;
   }
 
-  function exercise(item, { number = "", locked = false, scored = false, showChapter = false, examSource = "" } = {}) {
+  function checkFeedback(check, attempt, embedded) {
+    if (!attempt) return "";
+    const chapter = chapterById.get(check.chapter);
+    return attempt.correct ? "<p><strong>答对了。</strong>可展开解答核对推理。</p>" :
+      `<p><strong>再试一次。</strong>${inline(check.retry)}</p>${embedded ? "" :
+        studyLinks([[chapterUrl(chapter, check.lesson), "回到这一知识点"]])}`;
+  }
+
+  function checkForm(item, check, embedded) {
+    const attempt = state.attempts[item.id];
+    return `<form class="check-form" data-check="${item.id}" ${embedded ? "data-embedded" : ""}>
+      <fieldset>
+        <legend>${check.choices ? "选择一项" : "填写结果，支持小数或分数"}</legend>
+        <div class="${check.choices ? "check-choices" : "check-numbers"}">
+          ${check.choices ? check.choices.map((choice, index) => `<label><input type="radio" name="answer" value="${index}"${attempt?.values[0] === String(index) ? " checked" : ""}>
+            <span>${inline(choice)}</span></label>`).join("") :
+        check.fields.map(([label], index) => `<label><span>${escape(label)}</span><input type="text" name="value" maxlength="60"
+            spellcheck="false" autocomplete="off" value="${escape(attempt?.values[index] || "")}"></label>`).join("")}
+        </div>
+      </fieldset>
+      <button class="button primary" type="submit">检查答案</button>
+      <div class="check-feedback prose" data-outcome="${attempt ? (attempt.correct ? "correct" : "retry") : ""}" role="status">${checkFeedback(check, attempt, embedded)}</div>
+    </form>`;
+  }
+
+  function rubricForm(item, criteria) {
+    const selected = state.rubric[item.id] || [];
+    return `<details class="callout rubric">
+      <summary>按得分点自评 <span class="rubric-count" data-rubric-count>${selected.length} / ${criteria.length}</span></summary>
+      <p class="rubric-instruction">写完后逐项核对自己的答卷。缺项会记入待复习。</p>
+      <div class="rubric-checks" role="group" aria-label="得分点">
+        ${criteria.map((criterion, index) => `<label><input type="checkbox" data-rubric="${index}"${selected.includes(index) ? " checked" : ""}>
+          <span>${inline(criterion)}</span></label>`).join("")}
+      </div>
+    </details>`;
+  }
+
+  function exercise(item, { number = "", locked = false, scored = false, showChapter = false, examSource = "", embedded = false } = {}) {
     const current = state.questions[item.id] || "fresh";
     const selectedRefs = examSource ? item.refs.filter(ref => ref.split(":")[0] === examSource) : item.refs;
+    const check = checkByQuestion.get(item.id);
+    const criteria = rubrics[item.id];
+    const topic = showChapter && !check ? topicsForQuestion(item.id)[0] : null;
     return `
       <article class="exercise" id="ex-${item.id}" data-exercise="${item.id}" data-status="${current}">
         <div class="exercise-top">
           <div class="exercise-label">${number ? `<span class="exercise-number">${String(number).padStart(2, "0")}</span>` : ""}
-            <span class="type">${item.type}</span>${showChapter && item.chapter ? `<a class="exercise-chapter" href="${chapterUrl(item.chapter, "exercises")}">${item.chapter.short}</a>` : ""}
+            <span class="type">${item.type}</span>${showChapter && item.chapter ? `<a class="exercise-chapter" href="${chapterUrl(item.chapter, check?.lesson || "exercises")}">${item.chapter.short}</a>` : ""}
             ${item.points ? `<span class="points">${item.points} 分</span>` : ""}</div>
           ${scored ? `<label class="score-label">自评分 <input type="number" inputmode="numeric" min="0" max="${item.points}" value="${state.mock.scores[item.id] ?? ""}" data-score="${item.id}" aria-label="${escape(item.title)}的自评分"></label>` : ""}
         </div>
         <h3>${escape(item.title)}</h3>
         <div class="prose exercise-prompt">${rich(item.prompt)}</div>
+        ${!locked && check ? checkForm(item, check, embedded) : ""}
         ${locked ? "" : `<details class="callout hint"><summary>提示</summary><div class="prose" data-fragment="${item.id}:hint"></div></details>
-          <details class="callout solution"><summary>${scored ? "解答与评分细则" : "查看解答"}</summary><div class="prose" data-fragment="${item.id}:solution"></div></details>`}
+          <details class="callout solution"><summary>${scored ? "解答与评分细则" : "查看解答"}</summary><div class="prose" data-fragment="${item.id}:solution"></div></details>
+          ${criteria ? rubricForm(item, criteria) : ""}`}
         <div class="exercise-foot"><span class="refs">${citations(selectedRefs)}</span>
           ${locked ? "" : `<div class="question-actions" aria-label="本题练习状态">
             ${["review", "done"].map(status => `<button type="button" data-qstatus="${item.id}" data-value="${status}" aria-pressed="${current === status}">${statusLabels[status]}</button>`).join("")}
-            <a href="#/question/${item.id}" aria-label="本题链接" title="本题链接">↗</a>
+            ${topic ? `<a class="review-return" href="${chapterUrl(chapterById.get(topic.chapter), topic.lesson)}">回到知识点</a>` : ""}
+            <a href="${questionUrl(item.id)}" aria-label="本题链接" title="本题链接">↗</a>
           </div>`}</div>
       </article>`;
   }
@@ -273,7 +398,7 @@
   function renderPractice(params) {
     const fields = [
       ["chapter", "章节", [["", "全部章节"], ...chapters.map(chapter => [chapter.id, chapter.short])]],
-      ["kind", "来源", [["", "全部来源"], ...["课件", "作业", "往年题", "经典", "模拟卷"].map(value => [value, value])]],
+      ["kind", "来源", [["", "全部来源"], ...["课件", "作业", "往年题", "经典", "模拟卷", "随堂自测"].map(value => [value, value])]],
       ["type", "题型", [["", "全部题型"], ...["概念", "作图", "证明", "计算", "建模", "算法", "分析"].map(value => [value, value])]],
       ["state", "状态", [["", "全部状态"], ...Object.entries(statusLabels)]],
     ];
@@ -281,7 +406,7 @@
       <div class="page wide-content">
         ${trail("题库")}
         <header class="page-lead"><h1>复习题库</h1>
-          <p>从作业、课件例题、往年题和经典练习中选择。每题附提示、解答和出处。</p>
+          <p>用随堂自测即时检查答案，或选往年题、作业与经典题做完整推导。部分题目可按得分点核对。</p>
           <div class="practice-stats">
             <span><strong>${allQuestions.length}</strong> 题</span><span><strong data-progress="done">0</strong> 已掌握</span><span><strong data-progress="review">0</strong> 待复习</span>
           </div>
@@ -290,9 +415,46 @@
           <label class="search-field">搜索题目<input type="search" name="q" placeholder="例如 KKT、软阈值、凸集" value="${escape(params.get("q") || "")}"></label>
           ${fields.map(([name, label, entries]) => `<label>${label}<select name="${name}">${pickOptions(entries, params.get(name) || "")}</select></label>`).join("")}
         </div>
-        <div class="results-line"><p id="results-info" role="status"></p><button type="button" class="link-button" data-action="clear-filters">清除筛选</button></div>
+        <div class="results-line"><p id="results-info" role="status"></p>
+          <div><button type="button" class="link-button" data-action="refresh-results" hidden>更新题单</button>
+            <button type="button" class="link-button" data-action="clear-filters">清除筛选</button></div></div>
         <div id="practice-results"></div>
       </div>`;
+  }
+
+  function renderReview(chapterId) {
+    const selection = chapterById.has(chapterId) ? chapterId : "";
+    const visible = selection ? [chapterById.get(selection)] : chapters;
+    const checkUrl = "#/practice?kind=" + encodeURIComponent("随堂自测") +
+      (selection ? "&chapter=" + selection : "");
+    return `<div class="page wide-content">
+      ${trail("考前速查")}
+      <header class="page-lead review-lead">
+        <h1>考前速查</h1>
+        <p>先回忆每个方法的适用条件和易错点，再选一道代表题检验。</p>
+        <div class="actions">
+          <a class="button primary" href="${checkUrl}">做即时自测 ${arrow}</a>
+          <a class="button secondary" href="#/practice?state=review">待复习 <span data-progress="review">0</span> 题</a>
+        </div>
+      </header>
+      <nav class="discipline-filter review-filter" aria-label="速查章节">
+        ${[["", "全课程"], ...chapters.map(chapter => [chapter.id, chapter.short])].map(([id, label]) =>
+          `<a href="#/review${id ? "?chapter=" + id : ""}"${id === selection ? ' aria-current="page"' : ""}>${escape(label)}</a>`).join("")}
+      </nav>
+      ${visible.map(chapter => `<section class="review-section">
+        <div class="section-heading"><h2>${escape(chapter.title)}</h2><a class="text-link" href="${chapterUrl(chapter)}">按章学 ${arrow}</a></div>
+        <div class="review-grid">${reviewTopics.filter(topic => topic.chapter === chapter.id).map(topic => {
+          const check = checkByLesson.get(lessonKey(chapter, topic.lesson));
+          const links = [[chapterUrl(chapter, topic.lesson), "讲义"], [questionUrl(topic.problems[0]), "代表题"],
+            ...(check ? [[questionUrl(check.item.id), "即时自测"]] : []), ...topicLinks(topic)];
+          return `<article class="review-card">
+            <h3>${escape(topic.title)}</h3>
+            <p class="prose">${inline(topic.rule)}</p>
+            <p class="prose review-trap"><strong>易错点</strong> ${inline(topic.trap)}</p>
+            ${studyLinks(links)}
+          </article>`;
+        }).join("")}</div></section>`).join("")}
+    </div>`;
   }
 
   function updatePractice(rewriteUrl = false) {
@@ -313,6 +475,7 @@
         .join(" ").toLowerCase().includes(term))));
     const limit = Math.min(filterLimit, rows.length);
     main.querySelector("#results-info").textContent = rows.length ? `共 ${rows.length} 题 · 显示 ${limit} 题` : "没有符合条件的题目";
+    main.querySelector("[data-action='refresh-results']").hidden = true;
     const results = main.querySelector("#practice-results");
     OptiLabs.disposeFigure(results);
     results.innerHTML = rows.length
@@ -396,8 +559,13 @@
   }
 
   function renderQuestion(item) {
+    const topics = topicsForQuestion(item.id);
     return `<div class="page wide-content">${trail(item.title, "题库", "#/practice")}
-      ${exercise(item, { showChapter: true })}</div>`;
+      ${exercise(item, { showChapter: true })}
+      ${topics.length ? `<section class="source-section" aria-label="关联讲义和实验"><h2>继续复习</h2>
+        ${studyLinks(topics.map(topic => lessonLink(chapterById.get(topic.chapter), topic.lesson)))}
+        ${studyLinks(topicLinks(topics[0]))}</section>` : ""}
+    </div>`;
   }
 
   function renderCases(selectedField) {
@@ -444,6 +612,7 @@
         <h2>动手验证</h2><div class="prose">${rich(study.experiment)}</div>
         ${figure(study.lab)}
       </section>
+      ${study.checkId ? `<section class="case-section"><h2>再想一步</h2>${exercise(questions.get(study.checkId))}</section>` : ""}
       <section class="case-section">
         <h2>从模型到结果</h2>
         <ol class="case-steps">${study.steps.map(([title, body]) => `<li><h3>${escape(title)}</h3><div class="prose">${rich(body)}</div></li>`).join("")}</ol>
@@ -460,6 +629,8 @@
           const lesson = chapter.lessons.find(item => item.id === lessonId);
           return `<a href="${chapterUrl(chapter, lessonId)}">${escape(lesson.title)} ${arrow}</a>`;
         }).join("")}</div>
+        ${studyLinks(reviewTopics.filter(topic => topic.caseId === study.id).slice(0, 2).map(topic =>
+          [questionUrl(topic.problems[0]), `练习 · ${questions.get(topic.problems[0]).title}`]))}
         <div class="refs">${citations(study.refs)}</div>
       </section>
       <nav class="chapter-neighbors" aria-label="相邻案例">
@@ -472,10 +643,16 @@
   function renderLabs(id) {
     const lab = OptiLabs.catalog[id];
     if (lab) {
+      const chapter = chapterById.get(lab.chapter);
+      const topics = reviewTopics.filter(topic => topic.lab === id);
+      const attached = chapter?.lessons.find(lesson => lesson.figure === id);
+      const links = topics.length ? topics.map(topic => lessonLink(chapterById.get(topic.chapter), topic.lesson)) :
+        attached ? [lessonLink(chapter, attached.id)] : chapter ? [[chapterUrl(chapter), "回到讲义"]] : [];
+      const study = cases.find(entry => entry.lab === id);
+      if (study) links.push([`#/cases/${study.id}`, "查看实验所在案例"]);
       return `<div class="page lab-page">
         ${trail(lab.title, "交互实验", "#/labs")}
-        <header class="page-lead"><h1>${lab.title}</h1><p>${escape(lab.description)}</p>
-          ${lab.chapter ? `<a class="text-link" href="${chapterUrl(chapterById.get(lab.chapter))}">回到讲义 ${arrow}</a>` : ""}</header>
+        <header class="page-lead"><h1>${lab.title}</h1><p>${escape(lab.description)}</p>${studyLinks(links)}</header>
         ${figure(id, "standalone-lab")}
         <div class="lab-nav"><a href="#/labs">← 全部实验</a></div></div>`;
     }
@@ -506,13 +683,33 @@
     return { parts: path.split("/").filter(Boolean), params: new URLSearchParams(query) };
   }
 
-  function scrollSection(id) {
+  function highlightSection(id) {
     for (const link of main.querySelectorAll("[data-section]")) {
       if (id && link.dataset.section === id) link.setAttribute("aria-current", "location");
       else link.removeAttribute("aria-current");
     }
-    if (id) document.getElementById("sec-" + id)?.scrollIntoView({ block: "start" });
-    else window.scrollTo(0, 0);
+  }
+
+  function scrollSection(id) {
+    highlightSection(id);
+    const section = id && document.getElementById("sec-" + id);
+    if (section) {
+      section.tabIndex = -1;
+      section.focus({ preventScroll: true });
+      section.scrollIntoView({ block: "start" });
+    } else if (!id) window.scrollTo(0, 0);
+  }
+
+  function watchReadingIndex() {
+    const sections = [...main.querySelectorAll(".reading [id^='sec-']")];
+    const bar = document.querySelector(".topbar");
+    function update() {
+      const edge = bar.getBoundingClientRect().bottom + 35;
+      const section = sections.findLast(node => node.getBoundingClientRect().top <= edge);
+      highlightSection(section?.id.slice(4));
+    }
+    window.addEventListener("scroll", update, { passive: true });
+    return () => window.removeEventListener("scroll", update);
   }
 
   function render({ keepScroll = false, force = false } = {}) {
@@ -525,6 +722,8 @@
     if (key !== pageKey) filterLimit = 12;
     pageKey = key;
     destroyLabs();
+    stopReadingIndex();
+    stopReadingIndex = () => {};
     const chapter = chapterById.get(id);
     const exam = examById.get(id);
     const item = questions.get(id);
@@ -538,6 +737,9 @@
     } else if (route === "practice") {
       markup = renderPractice(params);
       title = "复习题库";
+    } else if (route === "review") {
+      markup = renderReview(params.get("chapter"));
+      title = "考前速查";
     } else if (route === "exams") {
       markup = renderExams();
       title = "往年题与模拟卷";
@@ -574,6 +776,7 @@
     if (route === "practice") updatePractice();
     updateProgress();
     destroyLabs = OptiLabs.mount(main);
+    if (route === "chapter" && chapter) stopReadingIndex = watchReadingIndex();
     if (!keepScroll) {
       main.focus({ preventScroll: true });
       scrollSection(route === "chapter" ? section : "");
@@ -583,17 +786,62 @@
   function setQuestionStatus(button) {
     const { qstatus: id, value } = button.dataset;
     const status = state.questions[id] === value ? "fresh" : value;
-    state.questions[id] = status;
-    save();
+    applyQuestionStatus(button.closest(".exercise"), status);
     if (main.querySelector("#filters [name='state']")?.value) {
       updatePractice();
-      return;
     }
-    const card = button.closest(".exercise");
+  }
+
+  function applyQuestionStatus(card, status) {
+    state.questions[card.dataset.exercise] = status;
     card.dataset.status = status;
     for (const option of card.querySelectorAll("[data-qstatus]")) {
       option.setAttribute("aria-pressed", String(option.dataset.value === status));
     }
+    save();
+    const filter = main.querySelector("#filters [name='state']")?.value;
+    if (filter && status !== filter) {
+      main.querySelector("[data-action='refresh-results']").hidden = false;
+      main.querySelector("#results-info").textContent = "练习状态已更新";
+    }
+  }
+
+  function parseNumber(raw) {
+    const value = raw.normalize("NFKC").replaceAll("−", "-").trim();
+    const parts = value.split("/").map(part => part.trim());
+    const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+    if (parts.length > 2 || parts.some(part => !decimal.test(part) || !Number.isFinite(Number(part)))) return NaN;
+    return Number(parts[0]) / Number(parts[1] ?? 1);
+  }
+
+  function gradeCheck(form) {
+    const check = checkByQuestion.get(form.dataset.check);
+    const formData = new FormData(form);
+    const values = check.choices ? formData.getAll("answer") : formData.getAll("value").map(value => value.trim());
+    const numbers = check.choices ? [] : values.map(parseNumber);
+    const feedback = form.querySelector(".check-feedback");
+    if (!values.length || numbers.some(value => !Number.isFinite(value))) {
+      feedback.dataset.outcome = "retry";
+      feedback.textContent = check.choices ? "请选择一项再检查。" : "请为每一项填写有效数字，例如 0.5 或 1/2。";
+      return;
+    }
+    const correct = check.choices ? Number(values[0]) === check.answer :
+      check.fields.every(([, expected], i) => Math.abs(numbers[i] - expected) <= 1e-8);
+    const attempt = { values, correct };
+    state.attempts[check.item.id] = attempt;
+    applyQuestionStatus(form.closest(".exercise"), correct ? "done" : "review");
+    feedback.dataset.outcome = correct ? "correct" : "retry";
+    feedback.innerHTML = checkFeedback(check, attempt, form.hasAttribute("data-embedded"));
+  }
+
+  function updateRubric(input) {
+    const card = input.closest(".exercise");
+    const id = card.dataset.exercise;
+    const selected = [...card.querySelectorAll("[data-rubric]:checked")].map(box => Number(box.dataset.rubric));
+    const total = rubrics[id].length;
+    state.rubric[id] = selected;
+    card.querySelector("[data-rubric-count]").textContent = `${selected.length} / ${total}`;
+    applyQuestionStatus(card, selected.length === total ? "done" : "review");
   }
 
   function checkPrediction(button) {
@@ -649,6 +897,10 @@
       filterLimit += 12;
       updatePractice();
     }
+    if (action === "refresh-results") {
+      updatePractice();
+      main.querySelector("#filters [name='state']").focus();
+    }
     if (action === "clear-filters") {
       for (const input of main.querySelectorAll("#filters [name]")) input.value = "";
       filterLimit = 12;
@@ -664,6 +916,7 @@
     }
   });
   main.addEventListener("change", event => {
+    if (event.target.hasAttribute("data-rubric")) updateRubric(event.target);
     const id = event.target.dataset.score;
     if (!id) return;
     const max = questions.get(id).points;
@@ -676,10 +929,15 @@
     main.querySelector("#exam-score").textContent = totalScore();
     save();
   });
+  main.addEventListener("submit", event => {
+    if (!event.target.hasAttribute("data-check")) return;
+    event.preventDefault();
+    gradeCheck(event.target);
+  });
   main.addEventListener("toggle", event => {
     const details = event.target;
     if (!details.open) return;
-    const region = details.querySelector("[data-fragment]");
+    const region = details.querySelector(":scope > [data-fragment]");
     if (!region) return;
     const [id, kind] = region.dataset.fragment.split(":");
     const item = questions.get(id);
@@ -692,5 +950,6 @@
     const clock = main.querySelector("#clock-display");
     if (clock && state.mock.phase === "running") clock.textContent = formatTime(remainingTime());
   }, 400);
+  mountOptiSearch(searchRecords(), searchPreview, render);
   render();
 })();
