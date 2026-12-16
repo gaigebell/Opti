@@ -37,8 +37,7 @@
   const chapters = [];
   const question = (id, title, type, refs, prompt, hint, solution, figure = "") =>
     ({ id, title, type, refs, prompt, hint, solution, figure });
-  const lesson = (id, title, refs, body, derivation = "", figure = "") =>
-    ({ id, title, refs, body, derivation, figure });
+  const lesson = (id, title, refs, content) => ({ id, title, refs, ...content });
   const application = (field, title, body, challenge, answer, figure = "") =>
     ({ field, title, body, challenge, answer, figure });
 

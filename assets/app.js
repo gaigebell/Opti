@@ -1,7 +1,7 @@
 "use strict";
 
 (() => {
-  const { chapters, sources, exams, lessonNotes, cases, reviewTopics, reviewChecks, rubrics } = Opti;
+  const { chapters, sources, exams, cases, reviewTopics, reviewChecks, rubrics } = Opti;
   const main = document.querySelector("#main");
   const STORAGE = "opti-dcs440-v1";
   const chapterById = new Map(chapters.map(chapter => [chapter.id, chapter]));
@@ -22,6 +22,15 @@
   }
   const checkByQuestion = new Map(reviewChecks.map(check => [check.item.id, check]));
   const checkByLesson = new Map(reviewChecks.map(check => [`${check.chapter}/${check.lesson}`, check]));
+  const practiceLessons = new Map();
+  for (const chapter of chapters) {
+    for (const lesson of chapter.lessons) {
+      for (const id of lesson.practice) {
+        if (!practiceLessons.has(id)) practiceLessons.set(id, []);
+        practiceLessons.get(id).push({ chapter: chapter.id, lesson: lesson.id });
+      }
+    }
+  }
   const allQuestions = [...questions.values()];
   const examById = new Map(exams.map(exam => [exam.id, exam]));
   const courseChapters = chapters.filter(chapter => chapter.id !== "neuro");
@@ -140,17 +149,23 @@
     return [chapterUrl(chapter, id), chapter.lessons.find(lesson => lesson.id === id).title];
   }
 
+  function lessonsForQuestion(id, topics = topicsForQuestion(id)) {
+    const check = checkByQuestion.get(id);
+    return check ? [check] : practiceLessons.get(id) || topics;
+  }
+
   function searchRecords() {
     const relatedTerms = topics => topics.map(topic => `${topic.title} ${topic.aliases}`).join(" ");
     const lessons = chapters.flatMap(chapter => [
       { kind: "lesson", href: chapterUrl(chapter), title: chapter.title,
-        meta: "章节", keywords: chapter.short, preview: chapter.description },
+        meta: "章节", keywords: chapter.short, preview: chapter.guide.intro, text: chapter.guide.question },
       ...chapter.lessons.map(lesson => {
         const topic = reviewTopics.find(entry => entry.chapter === chapter.id && entry.lesson === lesson.id);
-        const note = lessonNotes[chapter.id]?.[lesson.id];
+        const details = lesson.sections.flatMap(([heading, content]) =>
+          [heading, typeof content === "string" ? content : [...content.headings, ...content.rows.flat()].join(" ")]);
         return { kind: "lesson", href: chapterUrl(chapter, lesson.id), title: lesson.title,
           meta: chapter.short, keywords: topic ? relatedTerms([topic]) : "",
-          preview: note?.context || lesson.body, text: lesson.body };
+          preview: lesson.intro, text: [lesson.key[1], ...details, lesson.pitfall].join(" ") };
       }),
     ]);
     return [
@@ -248,14 +263,70 @@
       </div>`;
   }
 
+  function comparisonTable({ headings, rows }, label, rowHeading = inline) {
+    return `<div class="matrix-scroll" role="region" aria-label="${escape(label)}" tabindex="0">
+      <table class="matrix lesson-matrix">
+        <thead><tr>${headings.map(heading => `<th scope="col">${escape(heading)}</th>`).join("")}</tr></thead>
+        <tbody>${rows.map(([name, ...cells]) => `<tr><th scope="row">${rowHeading(name)}</th>
+          ${cells.map(cell => `<td>${inline(cell)}</td>`).join("")}</tr>`).join("")}</tbody>
+      </table>
+    </div>`;
+  }
+
+  function renderLesson(chapter, item, number) {
+    const key = lessonKey(chapter, item.id);
+    const completed = Boolean(state.lessons[key]);
+    const check = checkByLesson.get(key);
+    const topic = reviewTopics.find(entry => entry.chapter === chapter.id && entry.lesson === item.id);
+    const example = item.example;
+    const links = item.practice.map(id => [questionUrl(id), questions.get(id).title]);
+    if (topic) links.push(...topicLinks(topic).filter(([href]) => href !== `#/labs/${item.figure}`));
+    return `<section class="lesson-section" id="sec-${item.id}" aria-labelledby="heading-${item.id}">
+      <header class="lesson-heading"><span class="lesson-number">${number}</span>
+        <h2 id="heading-${item.id}">${escape(item.title)}</h2></header>
+      <div class="lesson-context prose">${rich(item.intro)}</div>
+      <aside class="lesson-focus" aria-label="${escape(item.key[0])}">
+        <strong>${escape(item.key[0])}</strong><div class="prose">${rich(item.key[1])}</div>
+      </aside>
+      ${item.sections.map(([heading, content]) => `<section class="lesson-part">
+        <h3>${escape(heading)}</h3>
+        ${typeof content === "string" ? `<div class="prose">${rich(content)}</div>` : comparisonTable(content, heading)}
+      </section>`).join("")}
+      <section class="worked-example">
+        <h3>例题 · ${escape(example.title)}</h3>
+        <div class="example-prompt prose">${rich(example.prompt)}</div>
+        <ol class="example-steps">${example.steps.map(([step, content]) => `<li>
+          <h4>${escape(step)}</h4><div class="prose">${rich(content)}</div></li>`).join("")}</ol>
+      </section>
+      <aside class="lesson-warning" aria-label="易错点">
+        <strong>易错点</strong><div class="prose">${rich(item.pitfall)}</div>
+      </aside>
+      ${item.proof ? `<details class="callout lesson-proof"><summary>推导 · ${escape(item.proof[0])}</summary>
+        <div class="prose">${rich(item.proof[1])}</div></details>` : ""}
+      ${item.figure ? `<section class="lesson-experiment"><h3>实验观察</h3>
+        <div class="prose">${rich(item.explore)}</div>${figure(item.figure)}</section>` : ""}
+      <section class="lesson-practice"><h3>本节练习</h3>
+        ${check ? `<details class="callout lesson-check"><summary>随堂自测 · ${escape(check.item.title)}</summary>
+          ${exercise(check.item, { embedded: true })}</details>` : ""}
+        ${studyLinks(links)}
+      </section>
+      <div class="lesson-foot"><span class="refs">${citations(item.refs)}</span>
+        <div class="lesson-actions">
+          <a class="lesson-back" href="${chapterUrl(chapter)}">回章首</a>
+          <button class="mark-read" type="button" data-read="${key}" aria-pressed="${completed}">${completed ? "✓ 已读" : "标记已读"}</button>
+        </div>
+      </div>
+    </section>`;
+  }
+
   function renderChapter(chapter) {
     const index = chapters.indexOf(chapter);
     const previous = chapters[index - 1];
     const next = chapters[index + 1];
     const study = cases.find(item => item.chapter === chapter.id);
-    const firstCheck = reviewChecks.find(check => check.chapter === chapter.id);
+    const guide = chapter.guide;
     return `
-      <div class="page">
+      <div class="page chapter-page">
         ${trail(chapter.short)}
         <div class="reading-layout">
           <aside class="reading-index">
@@ -263,6 +334,7 @@
               <summary>本章目录</summary>
               <nav aria-label="本章目录">
                 ${chapter.lessons.map((item, i) => `<a data-section="${item.id}" href="${chapterUrl(chapter, item.id)}"><span>${i + 1}</span>${item.title}</a>`).join("")}
+                <a data-section="recap" href="${chapterUrl(chapter, "recap")}"><span aria-hidden="true">↳</span>本章小结</a>
                 <a data-section="applications" href="${chapterUrl(chapter, "applications")}"><span aria-hidden="true">↳</span>跨学科应用</a>
                 <a data-section="exercises" href="${chapterUrl(chapter, "exercises")}"><span aria-hidden="true">↳</span>章末练习</a>
               </nav>
@@ -273,31 +345,26 @@
             <header class="chapter-lead">
               <span class="kicker">${chapter.id === "neuro" ? "拓展专题" : `第 ${chapter.number} 章`}</span>
               <h1>${chapter.title}</h1>
-              <p>${chapter.description}</p>
-              <div class="actions"><a class="button primary" href="${chapterUrl(chapter, "exercises")}">章末练习 · ${chapter.questions.length} 题</a>
-                ${firstCheck ? `<a class="button secondary" href="#/review?chapter=${chapter.id}">本章考点 ${arrow}</a>` : ""}
-                <a class="button secondary" href="#/labs/${chapter.lab}">打开交互实验 ${arrow}</a></div>
+              <p class="chapter-question">${escape(guide.question)}</p>
+              <div class="chapter-overview prose">${rich(guide.intro)}</div>
+              <nav class="chapter-goals" aria-label="本章学习目标">
+                <h2>学完这章，应能做到</h2>
+                <ol>${guide.goals.map(([id, action]) => `<li><a href="${chapterUrl(chapter, id)}">${escape(action)}</a></li>`).join("")}</ol>
+              </nav>
+              <div class="actions">
+                <a class="button primary" href="${chapterUrl(chapter, "recap")}">本章小结</a>
+                <a class="button secondary" href="${chapterUrl(chapter, "exercises")}">章末练习 · ${chapter.questions.length} 题</a>
+                <a class="button secondary" href="#/review?chapter=${chapter.id}">考前速查 ${arrow}</a>
+              </div>
             </header>
-            ${chapter.lessons.map((item, i) => {
-              const key = lessonKey(chapter, item.id);
-              const completed = Boolean(state.lessons[key]);
-              const note = lessonNotes[chapter.id]?.[item.id];
-              const topic = reviewTopics.find(entry => entry.chapter === chapter.id && entry.lesson === item.id);
-              const check = checkByLesson.get(key);
-              return `<section class="lesson-section" id="sec-${item.id}">
-                <div class="lesson-heading"><span class="lesson-number">${chapter.id === "neuro" ? i + 1 : `${index + 1}.${i + 1}`}</span><h2>${item.title}</h2></div>
-                ${note ? `<div class="lesson-context prose">${rich(note.context)}</div>` : ""}
-                <div class="prose">${rich(item.body)}</div>
-                ${note ? `<div class="worked-example"><h3>${escape(note.title)}</h3><div class="prose">${rich(note.example)}</div></div>` : ""}
-                ${item.derivation ? `<details class="callout"><summary>展开详细推导</summary><div class="prose">${rich(item.derivation)}</div></details>` : ""}
-                ${figure(item.figure)}
-                ${check ? `<details class="callout lesson-check"><summary>随堂自测 · ${escape(check.item.title)}</summary>
-                  ${exercise(check.item, { embedded: true })}</details>` : ""}
-                ${topic ? studyLinks([[questionUrl(topic.problems[0]), "做一道代表题"], ...topicLinks(topic)]) : ""}
-                <div class="lesson-foot"><span class="refs">${citations(item.refs)}</span>
-                  <button class="mark-read" type="button" data-read="${key}" aria-pressed="${completed}">${completed ? "✓ 已读" : "标记已读"}</button></div>
-              </section>`;
-            }).join("")}
+            ${chapter.lessons.map((item, i) => renderLesson(chapter, item, chapter.id === "neuro" ? i + 1 : `${index + 1}.${i + 1}`)).join("")}
+            <section id="sec-recap" class="reading-section">
+              <div class="section-heading"><h2>本章小结</h2></div>
+              ${comparisonTable(guide.recap, "考点与解题动作", id => {
+                const [href, label] = lessonLink(chapter, id);
+                return `<a href="${href}">${escape(label)}</a>`;
+              })}
+            </section>
             <section id="sec-applications" class="reading-section">
               <div class="section-heading"><h2>跨学科应用</h2></div>
               ${study ? `<a class="case-link" href="#/cases/${study.id}">
@@ -312,7 +379,8 @@
             </section>
             <section id="sec-exercises" class="reading-section">
               <div class="section-heading"><h2>章末练习</h2><span>${chapter.questions.length} 题</span></div>
-              <p class="muted">先独立完成，再展开提示、核对解答，或标记待复习。</p>
+              <ol class="practice-route" aria-label="建议练习顺序">${guide.practice.map(([label, id]) => `<li>
+                <span>${escape(label)}</span><a href="${questionUrl(id)}">${escape(questions.get(id).title)} ${arrow}</a></li>`).join("")}</ol>
               <p><a class="text-link" href="#/practice?chapter=${chapter.id}">按题型和来源筛选本章练习 ${arrow}</a></p>
               ${chapter.questions.map((item, i) => exercise(item, { number: i + 1 })).join("")}
             </section>
@@ -367,7 +435,7 @@
     const selectedRefs = examSource ? item.refs.filter(ref => ref.split(":")[0] === examSource) : item.refs;
     const check = checkByQuestion.get(item.id);
     const criteria = rubrics[item.id];
-    const topic = showChapter && !check ? topicsForQuestion(item.id)[0] : null;
+    const target = showChapter && !check ? lessonsForQuestion(item.id)[0] : null;
     return `
       <article class="exercise" id="ex-${item.id}" data-exercise="${item.id}" data-status="${current}">
         <div class="exercise-top">
@@ -385,7 +453,7 @@
         <div class="exercise-foot"><span class="refs">${citations(selectedRefs)}</span>
           ${locked ? "" : `<div class="question-actions" aria-label="本题练习状态">
             ${["review", "done"].map(status => `<button type="button" data-qstatus="${item.id}" data-value="${status}" aria-pressed="${current === status}">${statusLabels[status]}</button>`).join("")}
-            ${topic ? `<a class="review-return" href="${chapterUrl(chapterById.get(topic.chapter), topic.lesson)}">回到知识点</a>` : ""}
+            ${target ? `<a class="review-return" href="${chapterUrl(chapterById.get(target.chapter), target.lesson)}">回到知识点</a>` : ""}
             <a href="${questionUrl(item.id)}" aria-label="本题链接" title="本题链接">↗</a>
           </div>`}</div>
       </article>`;
@@ -560,11 +628,12 @@
 
   function renderQuestion(item) {
     const topics = topicsForQuestion(item.id);
+    const targets = lessonsForQuestion(item.id, topics);
     return `<div class="page wide-content">${trail(item.title, "题库", "#/practice")}
       ${exercise(item, { showChapter: true })}
-      ${topics.length ? `<section class="source-section" aria-label="关联讲义和实验"><h2>继续复习</h2>
-        ${studyLinks(topics.map(topic => lessonLink(chapterById.get(topic.chapter), topic.lesson)))}
-        ${studyLinks(topicLinks(topics[0]))}</section>` : ""}
+      ${targets.length ? `<section class="source-section" aria-label="关联讲义和实验"><h2>继续复习</h2>
+        ${studyLinks(targets.map(target => lessonLink(chapterById.get(target.chapter), target.lesson)))}
+        ${topics.length ? studyLinks(topicLinks(topics[0])) : ""}</section>` : ""}
     </div>`;
   }
 
@@ -616,11 +685,20 @@
       <section class="case-section">
         <h2>从模型到结果</h2>
         <ol class="case-steps">${study.steps.map(([title, body]) => `<li><h3>${escape(title)}</h3><div class="prose">${rich(body)}</div></li>`).join("")}</ol>
+        <aside class="lesson-focus" aria-label="案例结论">
+          <strong>${escape(study.insight[0])}</strong><div class="prose">${rich(study.insight[1])}</div>
+        </aside>
       </section>
       <section class="case-section">
         <h2>同一个结构在不同学科里</h2>
         <dl class="comparison-grid">${study.comparisons.map(([field, title, body]) =>
           `<div><dt><span class="kicker">${escape(field)}</span><strong>${escape(title)}</strong></dt><dd class="prose">${rich(body)}</dd></div>`).join("")}</dl>
+      </section>
+      <section class="case-section">
+        <h2>换个情境试一试</h2>
+        <div class="prose">${rich(study.transfer[1])}</div>
+        <details class="callout"><summary>解答 · ${escape(study.transfer[0])}</summary>
+          <div class="prose">${rich(study.transfer[2])}</div></details>
       </section>
       <section class="case-section case-reading">
         <h2>连回讲义</h2>
